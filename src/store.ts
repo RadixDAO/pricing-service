@@ -26,6 +26,17 @@ export interface ServiceState {
   source_down_since?: Record<string, number>;
   last_history_at?: number;
   last_prune_at?: number;
+  /** CoinGecko is asked every few minutes (call quota); its last answer is reused in between. */
+  coingecko?: {
+    /** Last time CoinGecko was asked, successful or not. */
+    attempt_at: number;
+    /** Time of the last successful answer (`prices` are from then). */
+    fetched_at: number;
+    /** CoinGecko id -> USD price. */
+    prices: Record<string, number>;
+    /** Why the last attempt failed; absent when it succeeded. */
+    error?: string;
+  };
 }
 
 const STATE_KEY = "state";

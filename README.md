@@ -8,7 +8,7 @@ The pricing logic comes from [linuxx5046/radix-price-minimal](https://github.com
 
 A Cron Trigger runs a price cycle every minute:
 
-1. It fetches XRD/USD from CoinGecko and from the MEXC and KuCoin order books, and every other token's CoinGecko price.
+1. It fetches XRD/USD from the MEXC and KuCoin order books. Every 5 minutes it also asks CoinGecko for XRD and every other token's price, and reuses that answer in between (see Costs).
 2. It reads every pool in [tokens.json](tokens.json) from the Radix Gateway, in two batched transaction previews. It also reads each pool's balances to measure how deep the pool is.
 3. It fetches [Astrolescent](https://api.astrolescent.com/prices)'s aggregated prices as a backup (see below).
 4. It checks the prices, as described in the next section.
@@ -91,5 +91,7 @@ npx wrangler deploy
 The service runs at **https://prices.radixdao.org** (set under `routes` in [wrangler.jsonc](wrangler.jsonc)) and at https://radixdao-pricing-service.radixdao.workers.dev.
 
 ## Costs
+
+**CoinGecko** is called once every `COINGECKO_INTERVAL_SECS` (default 300 s): 288 calls a day, at most 8,928 in a 31-day month, which keeps the free Demo plan's 10,000 calls a month. The token-request and weekly-recheck workflows use the same key, at one or two calls per check. Between calls the last answer is reused, but only for up to 390 s, so one missed call drops CoinGecko rather than serving older prices. A failed call is not retried until the next interval, and the `source-coingecko` alert stays raised until a call succeeds.
 
 About 1,440 database writes a day for state and 8,600 for history, which fits the free plan. On the free plan, a cron run gets 10 ms of CPU time. The cycle spends most of its time waiting on the network, but if the dashboard shows it hitting that limit, the $5/month paid plan raises it to 30 seconds.

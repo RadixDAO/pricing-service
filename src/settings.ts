@@ -57,6 +57,8 @@ export interface Settings {
   coingeckoDefaultWeight: number;
   /** CoinGecko is ignored for a token when it differs from the pools by more than this. */
   coingeckoMaxDivergence: number;
+  /** Seconds between CoinGecko calls; its prices are reused in between (free plan: 10,000 calls/month). */
+  coingeckoIntervalSecs: number;
   offchainMaxQuoteAgeSecs: number;
 
   lsuCacheSecs: number;
@@ -111,6 +113,9 @@ export function settings(env: Env): Settings {
 
     coingeckoDefaultWeight: num("COINGECKO_DEFAULT_WEIGHT", 0.8),
     coingeckoMaxDivergence: num("COINGECKO_MAX_DIVERGENCE", 0.1),
+    // 300 s = 288 calls a day, at most 8,928 in a 31-day month: under the free plan's 10,000 with
+    // room for the token-request and weekly-recheck workflows, which use the same key.
+    coingeckoIntervalSecs: num("COINGECKO_INTERVAL_SECS", 300),
     offchainMaxQuoteAgeSecs: num("OFFCHAIN_MAX_QUOTE_AGE_SECS", 900),
 
     lsuCacheSecs: num("LSU_CACHE_SECS", 300),

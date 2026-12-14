@@ -152,9 +152,10 @@ describe("source outages", () => {
     await cycle(T0);
     m.cg = "down";
     m.mexc = "down";
-    const { state } = await cycle(T0 + 60);
+    // T0 + 400: past the window in which CoinGecko's T0 answer is still reused.
+    const { state } = await cycle(T0 + 400);
     expect(state.status).toBe("stale");
-    expect((await priced(T0 + 60))[XRD]).toBeCloseTo(0.0003, 6);
+    expect((await priced(T0 + 400))[XRD]).toBeCloseTo(0.0003, 6);
     expect((await priced(T0 + 15 * 60))[XRD]).toBeCloseTo(0.0003, 6);
     expect((await priced(T0 + 15 * 60 + 1))[XRD]).toBeUndefined();
     const h = await handle(new Request("https://price.test/healthz"), db, TOKENS, S, (T0 + 16 * 60) * 1000);
@@ -179,9 +180,41 @@ describe("source outages", () => {
     m.mexc = "down";
     m.cg = { ...(m.cg as Record<string, number>), radix: 0.00031 };
     m.plaza[C.husdcPlaza].xrd = 1000; // and the on-chain witness is unusable
-    const { state } = await cycle(T0 + 60);
+    const { state } = await cycle(T0 + 300); // CoinGecko's next scheduled call
     expect(state.xrd?.mode).toBe("single_source");
     expect(state.xrd?.value).toBeCloseTo(0.00031, 8);
+  });
+
+  it("asks CoinGecko every 5 minutes and reuses its answer in between (free plan quota)", async () => {
+    const cgCalls = () => m.calls.filter((c) => c.startsWith("api.coingecko.com")).length;
+    for (let i = 0; i < 10; i++) {
+      const { state } = await cycle(T0 + i * 60);
+      expect(state.xrd?.sources).toContain("coingecko"); // reused prices still count
+    }
+    expect(cgCalls()).toBe(2); // T0 and T0 + 300
+    // A cron firing a few seconds early does not push the call to the next minute.
+    await cycle(T0 + 600 - 5);
+    expect(cgCalls()).toBe(3);
+    // 288 calls a day at most.
+    expect((24 * 3600) / S.coingeckoIntervalSecs).toBeLessThanOrEqual(288);
+  });
+
+  it("after a failed CoinGecko call: waits the full interval, drops the old answer, keeps the alert open", async () => {
+    await cycle(T0);
+    m.cg = "down";
+    const cgCalls = () => m.calls.filter((c) => c.startsWith("api.coingecko.com")).length;
+    await cycle(T0 + 300); // fails; the T0 answer is still within its window
+    expect(cgCalls()).toBe(2);
+    for (let t = T0 + 360; t < T0 + 600; t += 60) {
+      const { state } = await cycle(t);
+      expect(state.coingecko?.error).toMatch(/HTTP 429/); // the alert condition stays raised
+      // T0's answer counts until T0 + 390, then is dropped rather than served older.
+      if (t >= T0 + 420) expect(state.xrd?.sources).not.toContain("coingecko");
+    }
+    expect(cgCalls()).toBe(2); // no retry every minute
+    m.cg = { radix: 0.0003, "usd-coin": 1, ethereum: 3000, binancecoin: 600 };
+    await cycle(T0 + 600);
+    expect((await loadState(db)).coingecko?.error).toBeUndefined();
   });
 
   it("refuses to start from a single source with no history", async () => {

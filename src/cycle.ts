@@ -48,10 +48,15 @@ export async function runCycle(db: D1Database, cfg: TokensFile, s: Settings, now
     s.httpTimeoutMs,
     fetchFn,
   );
+  // CoinGecko's free plan allows 10,000 calls a month, so it is asked only every
+  // coingeckoIntervalSecs (a failed attempt also waits the full interval) and its last answer is
+  // reused in between. The 30 s slack keeps a cron that fires a little early on schedule.
+  const cgPrev = st.coingecko;
+  const cgDue = !!s.coingeckoUrl && (!cgPrev || now - cgPrev.attempt_at >= s.coingeckoIntervalSecs - 30);
   const off = await fetchOffchain(
     cgIds,
     {
-      coingeckoUrl: s.coingeckoUrl,
+      coingeckoUrl: cgDue ? s.coingeckoUrl : "",
       coingeckoApiKey: s.coingeckoApiKey,
       xrdSources: s.xrdSources,
       maxBookSpread: s.maxBookSpread,
@@ -62,7 +67,20 @@ export async function runCycle(db: D1Database, cfg: TokensFile, s: Settings, now
     fetchFn,
   );
   for (const e of off.errors) log.push(`offchain: ${e}`);
-  const cgXrd = xrdCgId ? off.coingecko.get(xrdCgId) : undefined;
+  if (cgDue) {
+    const err = off.errors.find((x) => x.startsWith("coingecko"));
+    st.coingecko =
+      off.coingecko.size > 0
+        ? { attempt_at: now, fetched_at: now, prices: Object.fromEntries(off.coingecko), ...(err ? { error: err } : {}) }
+        : { fetched_at: 0, prices: {}, ...cgPrev, attempt_at: now, error: err ?? "coingecko: no prices returned" };
+  }
+  // The last answer counts until one more interval has been missed, so a failed or skipped call
+  // drops CoinGecko within about 6 minutes instead of serving older prices.
+  const cgCache = st.coingecko;
+  const cgFresh = !!cgCache && now - cgCache.fetched_at <= s.coingeckoIntervalSecs + 90;
+  const cgPrices = new Map<string, number>(cgFresh ? Object.entries(cgCache!.prices) : []);
+  if (!cgDue && cgFresh) log.push(`coingecko: reusing prices from ${now - cgCache!.fetched_at}s ago`);
+  const cgXrd = xrdCgId ? cgPrices.get(xrdCgId) : undefined;
   const offXrd = [cgXrd, ...off.xrd.map((q) => q.usd)].filter((x): x is number => x !== undefined);
   // Rough XRD/USD for sizing and depth only; never published.
   const roughXrdUsd = offXrd.length ? median(offXrd) : st.xrd?.value;
@@ -229,7 +247,8 @@ export async function runCycle(db: D1Database, cfg: TokensFile, s: Settings, now
   }
   // Individual XRD sources failing is expected now and then; only CoinGecko, which the other
   // tokens' cross-checks depend on, is alerted on its own.
-  const cgErr = off.errors.find((x) => x.startsWith("coingecko"));
+  // Raised while the last attempt failed, so it persists across the cycles that skip CoinGecko.
+  const cgErr = st.coingecko?.error;
   if (cgErr) alerts.set("source-coingecko", `CoinGecko unavailable: ${cgErr}`);
   // A single exchange failing for a while is normal; failing for a day suggests it delisted
   // XRD or closed, and should be replaced while the other sources still give a margin.
@@ -275,7 +294,7 @@ export async function runCycle(db: D1Database, cfg: TokensFile, s: Settings, now
       const x = xrdPer.get(sym);
       const ledger = x !== undefined ? x * xrdUsd : undefined;
       // Stablecoins are shown at their market price on Radix, never assumed to be $1.
-      const cg = !anchorSet.has(sym) && t.coingecko_id ? off.coingecko.get(t.coingecko_id) : undefined;
+      const cg = !anchorSet.has(sym) && t.coingecko_id ? cgPrices.get(t.coingecko_id) : undefined;
       const b = blendCoingecko(ledger, cg, t.coingecko_weight ?? s.coingeckoDefaultWeight, s.coingeckoMaxDivergence, !!t.coingecko_only && !anchorSet.has(sym));
       if (!b) continue;
       if (b.divergence !== undefined) {
